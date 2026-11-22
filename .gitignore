@@ -1,0 +1,51 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.ipynb_checkpoints/
+
+# Datasets and extracted crops (large, not code; keep the folders via .gitkeep)
+data/*
+!data/.gitkeep
+*.mp4
+*.avi
+*.mov
+
+# Model weights and exported engines
+checkpoints/*
+!checkpoints/.gitkeep
+*.pt
+*.pth
+*.onnx
+*.engine
+*.trt
+
+# Logs and experiment tracking
+logs/*
+!logs/.gitkeep
+wandb/
+runs/
+
+# GPU profiler output
+*.nsys-rep
+*.ncu-rep
+*.qdrep
+*.sqlite
+
+# CUDA / C++ build artifacts (keep the .cu sources)
+build/
+*.o
+*.obj
+*.so
+
+# Secrets and credentials
+.env
+*.pem
+*.key
+
+# Editor and OS
+.vscode/
+.DS_Store
+Thumbs.db
