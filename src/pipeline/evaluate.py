@@ -1,83 +1,125 @@
+"""
+Evaluate a checkpoint on a manifest split, at frame level and video level.
+
+Video score = mean of its frame "fake" probabilities.
+Also reports each fake method separately (real videos + that method's fakes).
+
+Usage:
+    python3 -m src.pipeline.evaluate --checkpoint checkpoints/<run>.pt --manifest data/crops/ffpp
+    python3 -m src.pipeline.evaluate --checkpoint checkpoints/<run>.pt --manifest data/crops/celebdf
+"""
+
 import argparse
+import csv
+from collections import defaultdict
 from pathlib import Path
 
+import numpy as np
 import torch
-from sklearn.metrics import accuracy_score, precision_recall_fscore_support, roc_auc_score
+from sklearn.metrics import accuracy_score, roc_auc_score
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from src.pipeline.dataset import DeepFakeFaceDataset
 from src.models.detector import DeepfakeDetector
+from src.pipeline.dataset import DeepfakeFaceDataset
 
 
-def evaluate(model, loader, device):
+@torch.no_grad()
+def predict(model, loader, device):
+    """Return fake-probabilities, labels and video indices for every frame."""
     model.eval()
-    all_preds, all_labels, all_probs = [], [], []
+    probs, labels, vids = [], [], []
+    for images, y, v in tqdm(loader, desc="Predicting", leave=False):
+        images = images.to(device, non_blocking=True)
+        outputs = model(images)
+        probs.append(torch.softmax(outputs.float(), dim=1)[:, 1].cpu())
+        labels.append(y)
+        vids.append(v)
+    return torch.cat(probs).numpy(), torch.cat(labels).numpy(), torch.cat(vids).numpy()
 
-    with torch.no_grad():
-        for images, labels in tqdm(loader, desc="Evaluating"):
-            images = images.to(device)
-            outputs = model(images)
-            probs = torch.softmax(outputs, dim=1)[:, 1]
-            preds = outputs.argmax(dim=1)
 
-            all_preds.extend(preds.cpu().numpy())
-            all_labels.extend(labels.numpy())
-            all_probs.extend(probs.cpu().numpy())
+def safe_auc(labels, scores):
+    """AUC is undefined with only one class present."""
+    return float(roc_auc_score(labels, scores)) if len(np.unique(labels)) == 2 else float("nan")
 
-    acc = accuracy_score(all_labels, all_preds)
-    precision, recall, f1, _ = precision_recall_fscore_support(
-        all_labels, all_preds, average="binary", zero_division=0
-    )
-    auc = roc_auc_score(all_labels, all_probs)
 
-    return {"accuracy": acc, "precision": precision, "recall": recall,
-            "f1": f1, "auc": auc}
+def compute_metrics(probs, labels, vids):
+    per_video = defaultdict(list)
+    video_label = {}
+    for p, l, v in zip(probs, labels, vids):
+        per_video[v].append(p)
+        video_label[v] = l
+    v_ids = sorted(per_video)
+    v_probs = np.array([np.mean(per_video[v]) for v in v_ids])
+    v_labels = np.array([video_label[v] for v in v_ids])
+
+    return {
+        "frame_auc": safe_auc(labels, probs),
+        "video_auc": safe_auc(v_labels, v_probs),
+        "frame_acc": float(accuracy_score(labels, probs > 0.5)),
+        "video_acc": float(accuracy_score(v_labels, v_probs > 0.5)),
+        "n_videos": len(v_ids),
+        "n_frames": len(labels),
+    }
+
+
+def method_of(video_id):
+    # video ids look like original_000, Deepfakes_000_003, Celeb-synthesis_id0_id1_0000
+    return video_id.split("_")[0]
+
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--checkpoint", required=True,
-                        help="Model trained on FaceForensics++")
-    parser.add_argument("--data_dir", required=True,
-                        help="Celeb-DF v2 crops dir (real/ and fake/ subfolders)")
-    parser.add_argument("--image_size", type=int, default=224)
-    parser.add_argument("--batch_size", type=int, default=32)
-    parser.add_argument("--results_out", default="results/generalization_report.csv")
+    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument("--manifest", required=True, help="manifest.csv or its folder")
+    parser.add_argument("--split", default="test")
+    parser.add_argument("--batch_size", type=int, default=64)
+    parser.add_argument("--num_workers", type=int, default=4)
+    parser.add_argument("--out", default=None, help="Results CSV (default: results/<run>__<dataset>.csv)")
     args = parser.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    ckpt = torch.load(args.checkpoint, map_location=device)
+    image_size = ckpt.get("image_size", 224)
+    run_name = ckpt.get("run_name", Path(args.checkpoint).stem)
+    print(f"Checkpoint: {run_name} | backbone={ckpt['backbone']} | "
+          f"trained on fakes={ckpt.get('methods') or 'all'} | best val video AUC={ckpt.get('val_video_auc')}")
 
-    checkpoint = torch.load(args.checkpoint, map_location=device)
-    backbone = checkpoint["backbone"]
-    print(f"Loaded checkpoint: backbone={backbone}, "
-          f"in-domain val_acc={checkpoint['val_acc']:.4f}")
+    model = DeepfakeDetector(backbone_name=ckpt["backbone"], pretrained=False).to(device)
+    model.load_state_dict(ckpt["model_state_dict"])
 
-    model = DeepfakeDetector(backbone_name=backbone, pretrained=False).to(device)
-    model.load_state_dict(checkpoint["model_state_dict"])
+    ds = DeepfakeFaceDataset(args.manifest, split=args.split, image_size=image_size,
+                             return_video=True)
+    loader = DataLoader(ds, batch_size=args.batch_size, shuffle=False,
+                        num_workers=args.num_workers, pin_memory=True)
 
-    test_ds = DeepFakeFaceDataset(args.data_dir, split="val", image_size=args.image_size,
-                                  val_fraction=1.0)
-    test_loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False,
-                             num_workers=4)
+    probs, labels, vids = predict(model, loader, device)
+    video_names = np.array([ds.video_ids[v] for v in vids])
+    methods = np.array([method_of(name) for name in video_names])
 
-    metrics = evaluate(model, test_loader, device)
+    results = [("all", compute_metrics(probs, labels, vids))]
+    real_mask = labels == 0
+    for m in sorted(set(methods[labels == 1])):
+        mask = real_mask | (methods == m)
+        results.append((f"real+{m}", compute_metrics(probs[mask], labels[mask], vids[mask])))
 
-    print("\n=== Zero-shot results (trained on FF++, tested on Celeb-DF v2) ===")
-    for k, v in metrics.items():
-        print(f"{k}: {v:.4f}")
+    print(f"\n{'subset':<28}{'frame AUC':>10}{'video AUC':>10}{'video acc':>10}{'videos':>8}")
+    for name, r in results:
+        print(f"{name:<28}{r['frame_auc']:>10.4f}{r['video_auc']:>10.4f}"
+              f"{r['video_acc']:>10.4f}{r['n_videos']:>8}")
 
-    gap = checkpoint["val_acc"] - metrics["accuracy"]
-    print(f"\nGeneralization gap (in-domain acc - zero-shot acc): {gap:.4f}")
-
-    out_path = Path(args.results_out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(out_path, "w") as f:
-        f.write("metric,value\n")
-        f.write(f"in_domain_val_acc,{checkpoint['val_acc']:.4f}\n")
-        for k, v in metrics.items():
-            f.write(f"zero_shot_{k},{v:.4f}\n")
-        f.write(f"generalization_gap,{gap:.4f}\n")
-    print(f"Saved results to {out_path}")
+    dataset_name = Path(args.manifest).stem if Path(args.manifest).is_file() else Path(args.manifest).name
+    out = Path(args.out or f"results/{run_name}__{dataset_name}_{args.split}.csv")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["subset", "frame_auc", "video_auc", "frame_acc", "video_acc",
+                         "n_videos", "n_frames"])
+        for name, r in results:
+            writer.writerow([name, f"{r['frame_auc']:.4f}", f"{r['video_auc']:.4f}",
+                             f"{r['frame_acc']:.4f}", f"{r['video_acc']:.4f}",
+                             r["n_videos"], r["n_frames"]])
+    print(f"\nSaved {out}")
 
 
 if __name__ == "__main__":
