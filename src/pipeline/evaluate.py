@@ -90,8 +90,10 @@ def main():
 
     ds = DeepfakeFaceDataset(args.manifest, split=args.split, image_size=image_size,
                              return_video=True)
+    # pin_memory is off: under WSL, page-locked RAM is limited and pinning can fail
+    # with "CUDA error: out of memory"; evaluation is short, so the speed cost is tiny.
     loader = DataLoader(ds, batch_size=args.batch_size, shuffle=False,
-                        num_workers=args.num_workers, pin_memory=True)
+                        num_workers=args.num_workers, pin_memory=False)
 
     probs, labels, vids = predict(model, loader, device)
     video_names = np.array([ds.video_ids[v] for v in vids])

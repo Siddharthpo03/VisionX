@@ -6,10 +6,12 @@ Train the detector on the FF++ manifest.
 - Best checkpoint chosen by val video AUC.
 - --methods trains on a subset of fake methods (leave-one-generator-out);
   validation uses the same subset, so the held-out method is never seen.
+- Crash-safe: <run>_last.pt is saved every epoch. With --resume, a crashed run
+  continues from its last finished epoch, and a finished run (<run>.done) is skipped.
 
 Usage:
     python3 -m src.pipeline.train --manifest data/crops/ffpp --epochs 10
-    python3 -m src.pipeline.train --methods Deepfakes Face2Face FaceSwap   # hold out NeuralTextures
+    python3 -m src.pipeline.train --methods Deepfakes Face2Face FaceSwap --resume
 """
 
 import argparse
@@ -28,6 +30,9 @@ from tqdm import tqdm
 from src.models.detector import DeepfakeDetector
 from src.pipeline.dataset import DeepfakeFaceDataset
 from src.pipeline.evaluate import compute_metrics, predict
+
+LOG_HEADER = ["epoch", "train_loss", "train_acc", "val_frame_auc",
+              "val_video_auc", "val_video_acc", "lr", "seconds"]
 
 
 def set_seed(seed):
@@ -73,12 +78,30 @@ def main():
     parser.add_argument("--run_name", default=None)
     parser.add_argument("--checkpoint_dir", default="checkpoints")
     parser.add_argument("--log_dir", default="logs")
+    parser.add_argument("--resume", action="store_true",
+                        help="Continue a crashed run; skip a run that already finished")
     args = parser.parse_args()
 
-    set_seed(args.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     methods_tag = "all" if args.methods is None else "+".join(args.methods)
     run_name = args.run_name or f"{args.backbone}_{methods_tag}_s{args.seed}"
+
+    ckpt_dir = Path(args.checkpoint_dir)
+    log_dir = Path(args.log_dir)
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    ckpt_path = ckpt_dir / f"{run_name}.pt"        # best epoch (used for evaluation)
+    last_path = ckpt_dir / f"{run_name}_last.pt"   # latest epoch (used for resuming)
+    done_path = ckpt_dir / f"{run_name}.done"      # marker: run finished all epochs
+    log_path = log_dir / f"{run_name}.csv"
+
+    if args.resume and done_path.exists():
+        print(f"{run_name} already finished ({done_path.read_text().strip()}), skipping.")
+        return
+    if not args.resume and done_path.exists():
+        done_path.unlink()
+
+    set_seed(args.seed)
     print(f"Run: {run_name} | device: {device}")
 
     train_ds = DeepfakeFaceDataset(args.manifest, split="train", image_size=args.image_size,
@@ -99,16 +122,22 @@ def main():
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
     scaler = torch.cuda.amp.GradScaler(enabled=(device == "cuda"))
 
-    Path(args.checkpoint_dir).mkdir(parents=True, exist_ok=True)
-    Path(args.log_dir).mkdir(parents=True, exist_ok=True)
-    ckpt_path = Path(args.checkpoint_dir) / f"{run_name}.pt"
-    log_path = Path(args.log_dir) / f"{run_name}.csv"
-    with open(log_path, "w", newline="") as f:
-        csv.writer(f).writerow(["epoch", "train_loss", "train_acc", "val_frame_auc",
-                                "val_video_auc", "val_video_acc", "lr", "seconds"])
+    start_epoch, best_auc = 1, -1.0
+    if args.resume and last_path.exists():
+        state = torch.load(last_path, map_location=device)
+        model.load_state_dict(state["model_state_dict"])
+        optimizer.load_state_dict(state["optimizer_state_dict"])
+        scheduler.load_state_dict(state["scheduler_state_dict"])
+        scaler.load_state_dict(state["scaler_state_dict"])
+        start_epoch = state["epoch"] + 1
+        best_auc = state["best_auc"]
+        set_seed(args.seed + start_epoch)  # fresh randomness for the remaining epochs
+        print(f"Resuming {run_name} from epoch {start_epoch} (best val video AUC so far {best_auc:.4f})")
+    else:
+        with open(log_path, "w", newline="") as f:
+            csv.writer(f).writerow(LOG_HEADER)
 
-    best_auc = -1.0
-    for epoch in range(1, args.epochs + 1):
+    for epoch in range(start_epoch, args.epochs + 1):
         start = time.time()
         train_loss, train_acc = train_one_epoch(model, train_loader, criterion, optimizer,
                                                 scaler, device)
@@ -142,6 +171,16 @@ def main():
             }, ckpt_path)
             print(f"  -> saved best checkpoint to {ckpt_path}")
 
+        torch.save({
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "scheduler_state_dict": scheduler.state_dict(),
+            "scaler_state_dict": scaler.state_dict(),
+            "epoch": epoch,
+            "best_auc": best_auc,
+        }, last_path)
+
+    done_path.write_text(f"best_val_video_auc={best_auc:.4f}\n")
     print(f"Done. Best val video AUC: {best_auc:.4f} | log: {log_path}")
 
 
