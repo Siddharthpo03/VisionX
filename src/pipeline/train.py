@@ -6,12 +6,15 @@ Train the detector on the FF++ manifest.
 - Best checkpoint chosen by val video AUC.
 - --methods trains on a subset of fake methods (leave-one-generator-out);
   validation uses the same subset, so the held-out method is never seen.
+- --variant picks the model: fused (spatial + FFT, the main model),
+  spatial (EfficientNet only) or fft (FFT branch only) for the ablation.
 - Crash-safe: <run>_last.pt is saved every epoch. With --resume, a crashed run
   continues from its last finished epoch, and a finished run (<run>.done) is skipped.
 
 Usage:
     python3 -m src.pipeline.train --manifest data/crops/ffpp --epochs 10
     python3 -m src.pipeline.train --methods Deepfakes Face2Face FaceSwap --resume
+    python3 -m src.pipeline.train --variant spatial --methods Deepfakes Face2Face FaceSwap --resume
 """
 
 import argparse
@@ -27,7 +30,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, WeightedRandomSampler
 from tqdm import tqdm
 
-from src.models.detector import DeepfakeDetector
+from src.models.detector import VARIANTS, DeepfakeDetector
 from src.pipeline.dataset import DeepfakeFaceDataset
 from src.pipeline.evaluate import compute_metrics, predict
 
@@ -67,6 +70,8 @@ def main():
     parser.add_argument("--manifest", default="data/crops/ffpp")
     parser.add_argument("--methods", nargs="+", default=None,
                         help="Fake methods to train on (default: all in the manifest)")
+    parser.add_argument("--variant", default="fused", choices=VARIANTS,
+                        help="fused = spatial + FFT (main model); spatial / fft = ablation")
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch_size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=1e-4)
@@ -84,7 +89,9 @@ def main():
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     methods_tag = "all" if args.methods is None else "+".join(args.methods)
-    run_name = args.run_name or f"{args.backbone}_{methods_tag}_s{args.seed}"
+    # "fused" keeps the original naming so earlier runs and results still match.
+    variant_tag = "" if args.variant == "fused" else f"_{args.variant}"
+    run_name = args.run_name or f"{args.backbone}_{methods_tag}_s{args.seed}{variant_tag}"
 
     ckpt_dir = Path(args.checkpoint_dir)
     log_dir = Path(args.log_dir)
@@ -102,7 +109,7 @@ def main():
         done_path.unlink()
 
     set_seed(args.seed)
-    print(f"Run: {run_name} | device: {device}")
+    print(f"Run: {run_name} | variant: {args.variant} | device: {device}")
 
     train_ds = DeepfakeFaceDataset(args.manifest, split="train", image_size=args.image_size,
                                    methods=args.methods)
@@ -116,7 +123,9 @@ def main():
     val_loader = DataLoader(val_ds, batch_size=args.batch_size * 2, shuffle=False,
                             num_workers=args.num_workers, pin_memory=True)
 
-    model = DeepfakeDetector(backbone_name=args.backbone).to(device)
+    model = DeepfakeDetector(backbone_name=args.backbone, variant=args.variant).to(device)
+    n_params = sum(p.numel() for p in model.parameters())
+    print(f"Model parameters: {n_params / 1e6:.2f} M")
     criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
@@ -161,6 +170,7 @@ def main():
             torch.save({
                 "model_state_dict": model.state_dict(),
                 "backbone": args.backbone,
+                "variant": args.variant,
                 "image_size": args.image_size,
                 "methods": args.methods,
                 "seed": args.seed,

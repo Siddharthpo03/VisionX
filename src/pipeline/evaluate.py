@@ -3,6 +3,8 @@ Evaluate a checkpoint on a manifest split, at frame level and video level.
 
 Video score = mean of its frame "fake" probabilities.
 Also reports each fake method separately (real videos + that method's fakes).
+The model variant (fused / spatial / fft) is read from the checkpoint;
+older checkpoints without it are treated as "fused".
 
 Usage:
     python3 -m src.pipeline.evaluate --checkpoint checkpoints/<run>.pt --manifest data/crops/ffpp
@@ -81,11 +83,13 @@ def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     ckpt = torch.load(args.checkpoint, map_location=device)
     image_size = ckpt.get("image_size", 224)
+    variant = ckpt.get("variant", "fused")
     run_name = ckpt.get("run_name", Path(args.checkpoint).stem)
-    print(f"Checkpoint: {run_name} | backbone={ckpt['backbone']} | "
+    print(f"Checkpoint: {run_name} | backbone={ckpt['backbone']} | variant={variant} | "
           f"trained on fakes={ckpt.get('methods') or 'all'} | best val video AUC={ckpt.get('val_video_auc')}")
 
-    model = DeepfakeDetector(backbone_name=ckpt["backbone"], pretrained=False).to(device)
+    model = DeepfakeDetector(backbone_name=ckpt["backbone"], pretrained=False,
+                             variant=variant).to(device)
     model.load_state_dict(ckpt["model_state_dict"])
 
     ds = DeepfakeFaceDataset(args.manifest, split=args.split, image_size=image_size,
