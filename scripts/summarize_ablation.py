@@ -76,8 +76,7 @@ def main():
                 seeds_used[variant].add(seed)
             if len(held) == len(METHODS):          # mean only over complete seeds
                 table["Mean held-out"][variant].append(float(np.mean(held)))
-            res = indomain_path(seed, variant)
-            res = read_auc(res)
+            res = read_auc(indomain_path(seed, variant))
             if res is not None and "all" in res:
                 table["In-domain (all 4)"][variant].append(res["all"])
 
