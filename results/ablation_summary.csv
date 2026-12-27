@@ -1,0 +1,7 @@
+test,fused_mean,spatial_mean,fft_mean,fused_std,spatial_std,fft_std,fused_n,spatial_n,fft_n
+Deepfakes,0.9307,0.9423,0.6033,,,,1,1,1
+Face2Face,0.7660,0.7880,0.5411,,,,1,1,1
+FaceSwap,0.5117,0.5069,0.3312,,,,1,1,1
+NeuralTextures,0.7411,0.7077,0.4290,,,,1,1,1
+Mean held-out,0.7374,0.7362,0.4762,,,,1,1,1
+In-domain (all 4),0.9890,0.9880,0.6417,,,,1,1,1

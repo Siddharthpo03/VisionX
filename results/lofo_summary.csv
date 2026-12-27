@@ -1,0 +1,5 @@
+held_out,baseline_all4,held_out_auc,drop,seen_methods_avg,lofo_seeds,baseline_seeds
+Deepfakes,0.998,0.931,-0.067,0.986,42,42
+Face2Face,0.988,0.766,-0.222,0.988,42,42
+FaceSwap,0.993,0.512,-0.481,0.985,42,42
+NeuralTextures,0.978,0.741,-0.237,0.996,42,42
