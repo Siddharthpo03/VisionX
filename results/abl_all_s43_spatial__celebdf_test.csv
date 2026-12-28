@@ -1,0 +1,3 @@
+subset,frame_auc,video_auc,frame_acc,video_acc,n_videos,n_frames
+all,0.6735,0.7539,0.6573,0.7104,518,10357
+real+Celeb-synthesis,0.6735,0.7539,0.6573,0.7104,518,10357
