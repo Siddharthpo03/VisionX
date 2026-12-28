@@ -1,0 +1,6 @@
+subset,frame_auc,video_auc,frame_acc,video_acc,n_videos,n_frames
+all,0.9186,0.9379,0.8410,0.8614,700,14000
+real+Deepfakes,0.9818,0.9940,0.8982,0.9357,280,5600
+real+Face2Face,0.7606,0.7945,0.6573,0.6893,280,5600
+real+FaceSwap,0.9709,0.9871,0.8912,0.9286,280,5600
+real+NeuralTextures,0.9611,0.9761,0.8814,0.9179,280,5600
