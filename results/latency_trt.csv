@@ -1,0 +1,9 @@
+setting,batch,mean_ms,p50_ms,p95_ms,images_per_s,max_prob_diff_vs_fp32
+PyTorch FP32,1,8.027,6.651,16.710,124.6,
+PyTorch FP16 (autocast),1,11.925,9.258,24.256,83.9,
+TensorRT FP32,1,2.685,2.326,5.330,372.4,0.00e+00
+TensorRT FP16,1,1.778,1.537,3.820,562.4,0.00e+00
+PyTorch FP32,16,27.080,27.069,27.254,590.8,
+PyTorch FP16 (autocast),16,17.753,17.038,23.601,901.3,
+TensorRT FP32,16,18.015,18.004,18.185,888.2,3.27e-02
+TensorRT FP16,16,8.585,8.567,8.739,1863.7,3.28e-02

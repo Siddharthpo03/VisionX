@@ -1,0 +1,5 @@
+backend,detect_every,frames,decode_ms,detect_ms,preprocess_ms,model_ms,total_ms,total_p95_ms,fps,resolutions,frames_without_face
+PyTorch FP32,1,1450,2.23,42.79,0.54,10.30,55.86,87.31,17.9,1280x720 640x480,0
+PyTorch FP32,5,1450,2.24,8.79,0.69,12.15,23.87,64.58,41.9,1280x720 640x480,0
+TensorRT FP16,1,1450,2.19,40.62,0.51,2.29,45.61,66.78,21.9,1280x720 640x480,0
+TensorRT FP16,5,1450,2.17,8.27,0.67,2.46,13.58,50.84,73.7,1280x720 640x480,0
